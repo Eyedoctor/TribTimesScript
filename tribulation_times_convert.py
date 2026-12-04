@@ -312,7 +312,20 @@ def extract_entries(html):
         r'September|October|November|December)\s+\d{1,2},\s+\d{4})',
         re.IGNORECASE
     )
+    # Named underlined headings used in place of a date, e.g.
+    #   <span style="text-decoration: underline; ...">SECOND WEEK OF ADVENT, 2026</span>
+    # Must be ALL CAPS and end in ", <year>", so an underlined URL (the
+    # Bible-in-a-Year link) or an underlined phrase in the prose can't match.
+    named_re = re.compile(
+        r'(?:text-decoration:\s*underline[^>]*>|<u>)\s*'
+        r'([A-Z][A-Z0-9 \n\'’&.\-]{2,80}?,\s*\d{4})\s*<'
+    )
     matches = list(date_re.finditer(html))
+    seen = {m.start(1) for m in matches}
+    for m in named_re.finditer(html):
+        if m.start(1) not in seen and not date_re.match(m.group(0)):
+            matches.append(m)
+    matches.sort(key=lambda m: m.start())
     if not matches:
         # Fallback: bare dates
         date_re2 = re.compile(
@@ -3239,6 +3252,83 @@ def get_news_items(block, _skip_urls=None):
             headline_member.add(_u)
         _headline_owned_lists.add(id(_list_tag))
 
+    # Pre-pass (part 3): SECTION HEADING over a run of LABELED links, one per
+    # line, e.g.
+    #   <small style="color: red;"><span bold>ADVENT RESOURCES</span></small><br><br>
+    #   <small><span bold>CATHOLIC ANSWERS TRACT</span></small>: <a>Guide...</a><br>
+    #   <small><span bold>ICBC: </span><big><a>Advent Calendar</a></big></small><br>
+    #   ...
+    # Part 1 only takes BARE links straight after the heading; here every
+    # link has its own ALL-CAPS label, so without this the heading is glued
+    # onto the end of the previous card and the rows render as loose cards.
+    # Rendered as one card: the heading, then a "LABEL: link" row per item.
+    # Walks document order, so the rows may sit in different wrapper
+    # <span>s/<small>s. Stops at a <p>/list/table/<hr>, or at any prose
+    # between rows (a row followed by body text is a normal item, not part
+    # of the list, and is given back).
+    _row_group_headings = set()
+    _ROW_STOP_TAGS = ("p", "hr", "ul", "ol", "li", "table", "div",
+                      "blockquote", "h1", "h2", "h3", "h4", "script", "style")
+    for _sm in soup.find_all("small"):
+        if _sm.find("a", href=True):
+            continue
+        _sp = _sm.find("span", style=True)
+        if not _sp or "font-weight:bold" not in (_sp.get("style") or "").replace(" ", ""):
+            continue
+        _heading = " ".join(_sm.get_text(" ", strip=True).split()).strip(" :")
+        if not _is_short_caps_label(_heading):
+            continue
+        _rows, _gap, _skip_inside = [], [], None
+        _br_since_row = True
+        _prose_after_row = False
+        def _inside(el, box):
+            return any(p is box for p in el.parents)
+        for _el in _sm.next_elements:
+            if _inside(_el, _sm):
+                continue
+            if _skip_inside is not None:
+                if _inside(_el, _skip_inside):
+                    continue
+                _skip_inside = None
+            if isinstance(_el, NavigableString):
+                if isinstance(_el, Comment):
+                    continue
+                _t = str(_el).replace("\xa0", " ").strip(" :\n\t\r")
+                if _t:
+                    if _rows and not _br_since_row:
+                        _prose_after_row = True
+                        break
+                    _gap.append(_t)
+                continue
+            _nm = _el.name
+            if _nm == "br":
+                _br_since_row = True
+                continue
+            if _nm in _ROW_STOP_TAGS:
+                break
+            if _nm == "a" and _el.get("href"):
+                _href = _el.get("href", "").strip()
+                _txt = " ".join(clean(_el).split())
+                _lbl = " ".join(" ".join(_gap).split()).strip(" :")
+                if (not _href or not _txt or skip_url(_href)
+                        or _href in headline_member
+                        or not _is_short_caps_label(_lbl)):
+                    break
+                _rows.append((_href, _txt, _lbl))
+                _gap, _br_since_row, _skip_inside = [], False, _el
+        # Leftover prose after the last row means that row has a body of
+        # its own -- leave it as a normal item.
+        _leftover = " ".join(" ".join(_gap).split()).strip(" :")
+        if _rows and (_prose_after_row
+                      or (_leftover and not _is_short_caps_label(_leftover))):
+            _rows.pop()
+        if len(_rows) < 2:
+            continue
+        headline_first[_rows[0][0]] = {"heading": _heading, "links": _rows}
+        for _u, _t, _l in _rows:
+            headline_member.add(_u)
+        _row_group_headings.add(_heading)
+
     # Pre-scan: identify INLINE CONTINUATION links (see helper for details).
     # These are inline references within a previous item's content — not
     # separate news items. Without this filter, each inline <a> becomes its
@@ -3301,7 +3391,7 @@ def get_news_items(block, _skip_urls=None):
         if url in headline_member:
             if url in headline_first and url not in seen:
                 _g = headline_first[url]
-                for _u, _t in _g["links"]:
+                for _u, *_ in _g["links"]:
                     seen.add(_u)
                 items.append({
                     "source":         _g["heading"],
@@ -3559,6 +3649,11 @@ def get_news_items(block, _skip_urls=None):
             link_text = link_text[:-1]
         excerpts      = get_following_excerpts(link, _ladder_text=_block_ladder,
                                                   _current_url=url, _consumed=seen)
+        # A labeled-links group heading (pre-pass part 3) heads its own
+        # card -- don't also tack it onto the end of the item before it.
+        while excerpts and " ".join(re.sub(r'<[^>]+>', '', excerpts[-1]).split()
+                                    ).strip(" :") in _row_group_headings:
+            excerpts.pop()
         feature_items = get_following_features(link, soup, doc_order=_doc_order,
                                                 inline_ids=_inline_a_ids,
                                                 excluded_lists=_headline_owned_lists)
@@ -3806,6 +3901,14 @@ def get_news_items(block, _skip_urls=None):
                 _anchor_html = link.get_text(strip=False)
                 _lead_para = (f'{_lead_in} <a href="{esc_href(url)}" target="_blank" '
                               f'style="color:{C["link"]};font-weight:bold;">{_anchor_html}</a>')
+                # "LABEL (<a>Account</a>): body" -- the lead-in is just the
+                # opening paren; keep it tight against the link and put back
+                # the "):" that was stripped from the front of the body.
+                _nxt = link.next_sibling
+                if (_lead_in.strip() == "(" and isinstance(_nxt, NavigableString)
+                        and str(_nxt).lstrip().startswith(")")):
+                    _close = re.match(r'\s*\)\s*:?', str(_nxt)).group(0).strip()
+                    _lead_para = "(" + _lead_para[len(_lead_in) + 1:] + _close
                 # If the link's own enclosing <p> keeps going with more
                 # prose right after it (e.g. "This <a>video</a>\nwas taken
                 # ..." -- one sentence that only LOOKS split because the
@@ -4222,9 +4325,33 @@ def h_entry_header(date, subtitle="", feast=None):
 # ══════════════════════════════════════════════════════════════════════════
 
 def h_headlines(heading, links):
-    """Compact section: one crimson heading + a list of headline links."""
+    """Compact section: one crimson heading + a list of headline links.
+    Each link is (url, text), or (url, text, label) for a row that carries
+    its own source label ("LABEL: link")."""
+    if links and all(len(l) == 3 for l in links):
+        rows = ""
+        for i, (u, t, lbl) in enumerate(links):
+            border = (f"border-bottom:1px dotted {C['rule']};"
+                      if i < len(links) - 1 else "")
+            rows += (
+                f'<div style="font-family:Verdana,Arial,sans-serif;font-size:14px;'
+                f'line-height:1.5;padding:5px 0;color:{C["ink_mid"]};{border}">'
+                f'<span style="font-size:10px;font-weight:bold;letter-spacing:2px;'
+                f'text-transform:uppercase;color:{C["crimson"]};">{lbl}</span>:&nbsp; '
+                f'<a href="{esc_href(u)}" target="_blank" style="color:{C["link"]};'
+                f'font-weight:bold;text-decoration:none;">{_html.escape(t, quote=False)}</a></div>'
+            )
+        return (
+            f'<table border="0" cellpadding="0" cellspacing="0" width="100%"'
+            f' style="margin-bottom:18px;padding-bottom:18px;'
+            f'border-bottom:1px dashed {C["rule"]};">'
+            f'<tr><td><div style="font-family:Verdana,Arial,sans-serif;font-size:12px;'
+            f'font-weight:bold;letter-spacing:2px;text-transform:uppercase;'
+            f'color:{C["crimson"]};margin-bottom:6px;">{heading}</div>'
+            f'{rows}</td></tr></table>\n'
+        )
     rows = ""
-    for i, (u, t) in enumerate(links):
+    for i, (u, t, *_) in enumerate(links):
         border = (f"border-bottom:1px dotted {C['rule']};"
                   if i < len(links) - 1 else "")
         rows += (
@@ -4286,6 +4413,36 @@ def _detect_inline_and_clusters(soup):
     cluster_of = {}  # id(inline_a) -> primary_a (the object itself)
     prev_a = None
     prev_block = None
+    last_block = None      # <p>/<li> of the cluster's most recent anchor
+    last_a = None
+    has_members = False    # prev_a already has inline continuation(s)
+
+    def _next_block_sibling(blk):
+        n = blk.next_sibling
+        while isinstance(n, NavigableString) and not str(n).strip():
+            n = n.next_sibling
+        return n
+
+    def _mid_prose_in_p(anchor, blk):
+        """True when `anchor` sits mid-sentence in an unlabeled paragraph:
+        the <p>'s text before it is plain mixed-case prose (4+ words, not
+        ending in a colon) with no bold label anywhere ahead of it."""
+        parts = []
+        for el in blk.descendants:
+            if el is anchor:
+                break
+            if isinstance(el, NavigableString):
+                parts.append(str(el))
+            elif el.name in ("b", "strong", "small", "a", "br"):
+                return False
+            elif "font-weight:bold" in (el.get("style") or "").replace(" ", ""):
+                return False
+        else:
+            return False
+        lead = " ".join("".join(parts).replace("\xa0", " ").split())
+        return (len(lead.split()) >= 4 and any(c.islower() for c in lead)
+                and not lead.endswith(":"))
+
     for a in soup.find_all("a", href=True):
         href = (a.get("href") or "").strip()
         if not href or skip_url(href):
@@ -4313,8 +4470,27 @@ def _detect_inline_and_clusters(soup):
         # cluster (swallowing an entire following news item's content).
         cur_block = a.find_parent(["p", "li"])
         if prev_a is not None:
-            if cur_block is not None or prev_block is not None:
-                boundary_crossed = cur_block is not prev_block
+            if cur_block is not None or last_block is not None:
+                # last_block == prev_block unless the cross-paragraph rule
+                # below has already carried the cluster into a later <p>.
+                boundary_crossed = cur_block is not last_block
+                # ...except a link mid-sentence in the very next, unlabeled
+                # paragraph of a multi-link prose item (e.g. "To receive the
+                # daily contemplations by email, please register at <a>...</a>"
+                # closing a "VIA X (<a>Cardinal Burke</a>): ..." post) -- that
+                # paragraph is still the same item's body. Only when the
+                # previous item already renders as a prose cluster, so a
+                # plain headline card is never turned into one.
+                if (boundary_crossed and has_members
+                        and cur_block is not None and cur_block.name == "p"
+                        and last_block is not None
+                        and _next_block_sibling(last_block) is cur_block
+                        and _mid_prose_in_p(a, cur_block)):
+                    inline_ids.add(id(a))
+                    cluster_of[id(a)] = prev_a
+                    last_block = cur_block
+                    last_a = a
+                    continue
             else:
                 # Neither anchor sits in a <p>/<li> — fall back to the
                 # original <br>-count heuristic for older markup shapes
@@ -4322,7 +4498,10 @@ def _detect_inline_and_clusters(soup):
                 boundary_crossed = False
             if not boundary_crossed:
                 br = 0
-                cur = prev_a.next_element
+                # Count from the primary as before, unless the cluster has
+                # been carried into a later paragraph -- then from the link
+                # that carried it there.
+                cur = (prev_a if last_block is prev_block else last_a).next_element
                 while cur is not None and cur is not a:
                     if hasattr(cur, "name") and cur.name == "br":
                         br += 1
@@ -4342,9 +4521,15 @@ def _detect_inline_and_clusters(soup):
                 if br < 2:
                     inline_ids.add(id(a))
                     cluster_of[id(a)] = prev_a
+                    has_members = True
+                    last_block = cur_block
+                    last_a = a
                     continue  # cluster anchor stays fixed on first link
         prev_a = a
         prev_block = cur_block
+        last_block = cur_block
+        last_a = a
+        has_members = False
     return inline_ids, cluster_of
 
 
@@ -4436,6 +4621,13 @@ def _capture_cluster_excerpt(primary_a, inline_ids, link_color):
     if _pheref and _ptext:
         _pref = (f'<a href="{esc_href(_pheref)}" target="_blank" '
                  f'style="color:{link_color};font-weight:bold;">{_ptext}</a>')
+        # "LABEL (<a>Account</a>): body..." -- the source label is taken
+        # from before the "(", and the body after the link keeps its "):",
+        # so put the opening paren back in front of the link.
+        _psib = primary_a.previous_sibling
+        if (isinstance(_psib, NavigableString)
+                and str(_psib).replace("\xa0", " ").rstrip().endswith("(")):
+            _pref = "(" + _pref
 
     fragments = []
     current = [_pref] if _pref else []
@@ -5649,7 +5841,8 @@ def main():
     entries = extract_entries(raw)
     if not entries:
         print("ERROR: No dated entries found.")
-        print("The file should contain dates like 'May 1, 2026'.")
+        print("The file should contain an underlined heading like 'May 1, 2026'")
+        print("or 'SECOND WEEK OF ADVENT, 2026'.")
         sys.exit(1)
 
     print(f"Found {len(entries)} entr{'y' if len(entries)==1 else 'ies'}: "
@@ -5672,7 +5865,7 @@ def main():
     try:
         from datetime import date as _d
         _t = _d.today(); _exp = f"{_t.strftime('%B')} {_t.day}, {_t.year}"
-        if entries[0]["date"] != _exp:
+        if entries[0]["date"] != _exp and re.match(r'[A-Z][a-z]+ \d', entries[0]["date"]):
             print(f"  Note: newest entry is dated {entries[0]['date']} (today is {_exp}).")
     except Exception:
         pass
