@@ -1823,6 +1823,20 @@ def _inline_html_text(node):
     return inner
 
 
+def _emphasis_styles(el):
+    """CSS declarations for an inline emphasis element: italic for <i>/<em>
+    or a font-style:italic style, underline for <u> or text-decoration:
+    underline. Empty list when the element carries no emphasis."""
+    name = getattr(el, "name", None)
+    st = (el.get("style", "") if hasattr(el, "get") else "").replace(" ", "")
+    out = []
+    if name in ("i", "em") or "font-style:italic" in st:
+        out.append("font-style:italic")
+    if name == "u" or "text-decoration:underline" in st:
+        out.append("text-decoration:underline")
+    return out
+
+
 # Opening tag of an italic, normal-weight in-article subheading fragment.
 # Excerpt strings starting with this (like the "<strong" bold subheading
 # labels) are positional labels, rendered as their own paragraph.
@@ -2276,7 +2290,9 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
             # mid-sentence (e.g. italic emphasis, or a hyperlinked word near
             # the end of a sentence) that would otherwise fragment one
             # source sentence into several disconnected excerpt entries.
-            _sep = "" if _punct_only else (
+            # A fragment that opens with closing punctuation (the ", a Latin
+            # command" after an italic word) attaches with no space.
+            _sep = "" if (_punct_only or t[0] in ",.;:!?)”’") else (
                 "<br> " if _pending_br[0] and not _is_soft_wrap_br(excerpts[-1], t)
                 else " ")
             excerpts[-1] = (excerpts[-1].rstrip() + _sep + t).strip()
@@ -2516,8 +2532,7 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                     # into the surrounding running paragraph via add()'s
                     # continuation logic, so the emphasis survives without
                     # splitting the sentence into its own excerpt entry.
-                    _emph = [s for s in ("font-style:italic", "text-decoration:underline")
-                             if s in style_norm]
+                    _emph = _emphasis_styles(nxt)
                     if t and _emph:
                         add(f'<span style="{";".join(_emph)};">{t}</span>')
                     else:
@@ -2839,7 +2854,17 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                                             else:
                                                 _br_run[0] = 0
                                                 t = child.get_text(" ", strip=True)
-                                                if t and len(t) > 5: add(t)
+                                                # Inline emphasis mid-sentence (e.g.
+                                                # "antiphon: <i>Gaudete</i>, a Latin
+                                                # command") -- keep it styled and
+                                                # merged into the running paragraph.
+                                                # The plain fallback below drops any
+                                                # short word (add()'s length filter).
+                                                _emph2 = (_emphasis_styles(child)
+                                                          if child.find("a") is None else [])
+                                                if t and _emph2:
+                                                    add(f'<span style="{";".join(_emph2)};">{t}</span>')
+                                                elif t and len(t) > 5: add(t)
                                     if _span_stop:
                                         break
                                 elif n.name in ("font", "b"):
