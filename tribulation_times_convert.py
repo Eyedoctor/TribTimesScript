@@ -2117,6 +2117,35 @@ def _leads_with_small_label(container, inner_a):
     return bool(label) and len(" ".join(rest.split())) <= 80
 
 
+def _is_empty_inline(node):
+    """True for an empty inline wrapper the editor leaves behind, e.g.
+    '<small><span style="font-weight: bold;"></span></small>' sitting
+    between a source label and its link. Transparent to label lookahead."""
+    return (getattr(node, "name", None) in ("small", "span", "font", "b", "big")
+            and not node.get_text(strip=True) and node.find(["a", "br"]) is None)
+
+
+def _container_leads_with_link(container, a):
+    """True if link `a` inside `container` (a <span>/<font>) is that
+    container's leading content -- nothing before it, or only a short
+    ALL-CAPS/<small> source label -- so the container heads a new item.
+    False when running prose precedes the link (e.g. "<span>Every Advent,
+    ... for a <a>blessing from the Pope</a> - and ...</span>"): that link
+    is inline in the current item's body, and a bold-italic <small> just
+    above it is that item's subheading, not the link's source label."""
+    leading = ""
+    for c in container.children:
+        if c is a or (hasattr(c, "descendants") and any(d is a for d in c.descendants)):
+            break
+        leading += str(c) if isinstance(c, NavigableString) else c.get_text(" ", strip=True)
+    leading = " ".join(leading.split()).strip(" :\xa0")
+    if not leading:
+        return True
+    return bool((len(leading) < 40 and leading == leading.upper()
+                 and any(ch.isalpha() for ch in leading))
+                or _leads_with_small_label(container, a))
+
+
 def _span_precedes_new_item(span_or_font, current_url=""):
     """True if this <span>/<font> node is itself the header of a new,
     separately-labeled news item (e.g. <span><small><span bold>MORE</span>
@@ -2359,6 +2388,10 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                                         not link_href.startswith("mailto:")):
                                     has_link_ahead = True
                                 break
+                            if _is_empty_inline(peek):
+                                # Editor leftover between label and link
+                                peek = peek.next_sibling
+                                continue
                             if peek.name == "small":
                                 break
                             if peek.name in ("ul", "ol"):
@@ -2378,7 +2411,8 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                             if _peek_a:
                                 _peek_t = _peek_a.get_text(strip=True)
                                 _peek_h = _peek_a.get("href", "")
-                                if _peek_t and _peek_h and not _peek_h.startswith("mailto:"):
+                                if (_peek_t and _peek_h and not _peek_h.startswith("mailto:")
+                                        and _container_leads_with_link(peek, _peek_a)):
                                     has_link_ahead = True
                                 break
                             checked += 1
@@ -2683,6 +2717,10 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                                             continue
                                         if pk.name == "a":
                                             has_lnk = True; break
+                                        if _is_empty_inline(pk):
+                                            # Editor leftover between label and link
+                                            pk = pk.next_sibling
+                                            continue
                                         if pk.name == "small": break
                                         if pk.name in ("ul", "ol"):
                                             # Labels a following bullet/feature
@@ -2703,7 +2741,8 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                                         if _pk_a:
                                             _pk_t = _pk_a.get_text(strip=True)
                                             _pk_h = _pk_a.get("href", "")
-                                            if _pk_t and _pk_h and not _pk_h.startswith("mailto:"):
+                                            if (_pk_t and _pk_h and not _pk_h.startswith("mailto:")
+                                                    and _container_leads_with_link(pk, _pk_a)):
                                                 has_lnk = True
                                             break
                                         _ck += 1
