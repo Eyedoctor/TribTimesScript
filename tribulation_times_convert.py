@@ -265,7 +265,8 @@ _QUOTE_OPENERS = "([{—–-/‘'"
 def curl_double_quotes(html):
     """Turn straight " in the text of generated entry HTML (never tags,
     scripts or styles) into curly “ / ”, matching the curly quotes news.html
-    already uses in places. A quote is an opener when it follows whitespace,
+    already uses in places. Straight single quotes get the same treatment
+    (‘ / ’). A quote is an opener when it follows whitespace,
     the start of a line, or an opening bracket/dash; otherwise it closes.
     The preceding character is tracked across inline tags, so a closing
     quote right after a link ('<a>Title</a>"') still closes.
@@ -284,12 +285,19 @@ def curl_double_quotes(html):
             continue
         out = []
         for j, ch in enumerate(seg):
-            if ch == '"':
+            if ch in ('"', "'"):
                 if seg[:j].endswith(("&nbsp;", "&#160;")):
                     p = " "
                 else:
                     p = seg[j - 1] if j else prev
-                ch = "“" if (p.isspace() or p in _QUOTE_OPENERS) else "”"
+                _opens = p.isspace() or p in _QUOTE_OPENERS
+                if ch == '"':
+                    ch = "“" if _opens else "”"
+                else:
+                    # Single quotes: fix_apostrophes() already curled every
+                    # in-word apostrophe in the raw input, so a straight '
+                    # left here is a quotation mark ('Unbridled Power').
+                    ch = "‘" if _opens else "’"
             out.append(ch)
         parts[i] = "".join(out)
         prev = parts[i][-1]
@@ -988,10 +996,19 @@ def get_source_for_link(link):
             return _embedded_label_html(_prev_small)
     source = _get_source_label(link)
     prev = link.previous_sibling
+    # The note may also come wrapped in a text-only <span>/<font> (the
+    # editor's per-run font-family spans), e.g. "<small>REFLECTION</small>
+    # <span style="font-family: Verdana;"> (Deacon Will via X): </span><a>".
+    _prev_text = None
+    if isinstance(prev, NavigableString):
+        _prev_text = str(prev)
+    elif (getattr(prev, "name", None) in ("span", "font")
+            and all(isinstance(c, NavigableString) for c in prev.children)):
+        _prev_text = prev.get_text()
     if (source and link.find_parent("small") is None
-            and isinstance(prev, NavigableString)):
+            and _prev_text is not None):
         m = re.fullmatch(r'\s*(\([^()]{1,80}\))\s*:?\s*',
-                         str(prev).replace("\xa0", " "))
+                         _prev_text.replace("\xa0", " "))
         if m and m.group(1) not in source:
             note = " ".join(m.group(1).split())
             source = (f'{source} <span style="text-transform:none;'
@@ -2194,6 +2211,25 @@ def _span_precedes_new_item(span_or_font, current_url=""):
                 and href != current_url)
 
 
+def _has_direct_double_br(node):
+    """True if `node` has two <br> children in a row (only whitespace
+    between them) -- the editor's paragraph break -- among its direct
+    children."""
+    prev_br = False
+    for c in node.children:
+        if isinstance(c, NavigableString):
+            if str(c).strip(" \n\r\t\xa0"):
+                prev_br = False
+            continue
+        if c.name == "br":
+            if prev_br:
+                return True
+            prev_br = True
+        else:
+            prev_br = False
+    return False
+
+
 def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=None):
     """
     Collect text between this link and the next <small> source label.
@@ -2334,10 +2370,10 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
         # follows (e.g. "...the following update on ... recovery:") -- keep it.
         return str(s).strip(" \n\xa0").lstrip(":").strip(" \n\xa0")
 
-    def walk_siblings(start_node):
+    def walk_siblings(start_node, _max_steps=80):
         """Returns True if we stopped because we hit a source label."""
         nxt = start_node
-        for _ in range(80):
+        for _ in range(_max_steps):
             if nxt is None:
                 return False
             if isinstance(nxt, NavigableString):
@@ -2561,6 +2597,24 @@ def get_following_excerpts(link, _ladder_text="", _current_url="", _consumed=Non
                     if (t_norm and len(t_norm) < 60 and t_norm == t_norm.upper()
                             and all(c.isalpha() or c in " .'-" for c in t_norm)):
                         return True
+                    # A plain (no emphasis) wrapper holding a whole multi-
+                    # paragraph article as text separated by <br><br>, e.g.
+                    # "<a>Meditation...</a><span>Para one.<br><br>Para two.
+                    # <br><br>...</span>" -- get_text() below would flatten
+                    # every paragraph into one block. Walk its children
+                    # instead so the <br><br> breaks still split paragraphs.
+                    # Limited to link-free wrappers so link handling is
+                    # unchanged.
+                    if (t and not _emphasis_styles(nxt)
+                            and nxt.find("a", href=True) is None
+                            and _has_direct_double_br(nxt)):
+                        # Higher step limit: a long article is easily more
+                        # than 80 text/<br> nodes on its own.
+                        if walk_siblings(nxt.contents[0] if nxt.contents else None,
+                                         _max_steps=2000):
+                            return True
+                        nxt = getattr(nxt, "next_sibling", None)
+                        continue
                     # Preserve meaningful inline emphasis (italic/underline)
                     # instead of flattening it to plain prose — it merges
                     # into the surrounding running paragraph via add()'s
@@ -5752,7 +5806,8 @@ def fidelity_check(entry, out_html):
     # The generated entry HTML has its straight " curled (curl_double_quotes);
     # fold both sides to straight so a quoted passage still matches.
     def _fold(s):
-        return s.replace("“", '"').replace("”", '"')
+        return (s.replace("“", '"').replace("”", '"')
+                 .replace("‘", "'").replace("’", "'"))
     out_html = _fold(out_html)
     out_norm = " ".join(out_html.replace("&amp;", "&").split())
     soup = BeautifulSoup(_fold(entry["block"]), "html.parser")
