@@ -93,6 +93,10 @@ CANONICAL_URL    = "https://www.catholicprophecy.info/news.html"
 # write full addresses, which a link or image needs to work inside an email.
 SITE_URL         = "https://www.tribtimes.com/"
 
+# Videos (file names) that play inside the web page when their picture is
+# clicked. Any other video opens in a new tab.
+PLAY_IN_PAGE_VIDEOS = {"Nativity.mp4"}
+
 # Link destinations that should never become news items
 SKIP_URL_FRAGMENTS = [
     "subscribe", "ladder.html", "news2.html", "news.html", "news4.html",
@@ -4430,6 +4434,16 @@ def video_still_file(src):
     return Path(unquote(video_still_name(src).rsplit("/", 1)[-1]))
 
 
+# Swaps the clicked picture/link for a player in the same spot. Inline so it
+# travels with the entry into news2.html; email programs drop it, leaving the
+# plain link. Must not contain > or " (it sits in a tag attribute).
+_PLAY_IN_PAGE_JS = (
+    "var v=document.createElement('video');v.src=this.href;v.controls=true;"
+    "v.loop=true;v.playsInline=true;v.style.width='320px';"
+    "v.style.maxWidth='100%';this.closest('td').replaceChildren(v);"
+    "v.play();return false;")
+
+
 def h_video(src):
     """A video as a clickable still picture plus a text link. Email programs
     strip <video>, and the daily page is what gets emailed, so no player is
@@ -4439,9 +4453,11 @@ def h_video(src):
     still = video_still_name(src)
     title = unquote(re.sub(r'\.[^.]+$', '', src.rsplit("/", 1)[-1])).replace("_", " ")
     label = f"Watch the {title} video"
+    play = (f' onclick="{_PLAY_IN_PAGE_JS}"'
+            if unquote(src.rsplit("/", 1)[-1]) in PLAY_IN_PAGE_VIDEOS else "")
     img = ""
     if video_still_file(src).exists():
-        img = (f'<a href="{url}" target="_blank" style="text-decoration:none;">'
+        img = (f'<a href="{url}" target="_blank"{play} style="text-decoration:none;">'
                f'<img src="{esc_href(urljoin(SITE_URL, still))}" alt="{label}" width="320"'
                f' style="display:block;margin:0 auto 10px;border:0;width:320px;'
                f'max-width:100%;height:auto;"></a>')
@@ -4450,7 +4466,7 @@ def h_video(src):
         f' style="margin-bottom:18px;padding-bottom:18px;'
         f'border-bottom:1px dashed {C["rule"]};"><tr><td align="center">{img}'
         f'<div style="font-family:Verdana,Arial,sans-serif;font-size:15px;'
-        f'font-weight:bold;line-height:1.4;"><a href="{url}" target="_blank" '
+        f'font-weight:bold;line-height:1.4;"><a href="{url}" target="_blank"{play} '
         f'style="color:{C["link"]};text-decoration:none;">&#9654; {label}</a></div>'
         f'</td></tr></table>\n'
     )
