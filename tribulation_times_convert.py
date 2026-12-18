@@ -30,6 +30,7 @@ import sys
 import shutil
 from pathlib import Path
 from datetime import datetime
+from urllib.parse import unquote, urljoin
 
 try:
     from bs4 import BeautifulSoup, Comment, NavigableString
@@ -87,6 +88,10 @@ GA_ACCOUNT       = "G-BDP3WZGYC4"
 # Re-derived from news.html's own <link rel="canonical"> on every run (see
 # main()); this constant is only the fallback.
 CANONICAL_URL    = "https://www.catholicprophecy.info/news.html"
+
+# Where the site's own files (videos and their still pictures) live. Used to
+# write full addresses, which a link or image needs to work inside an email.
+SITE_URL         = "https://www.tribtimes.com/"
 
 # Link destinations that should never become news items
 SKIP_URL_FRAGMENTS = [
@@ -310,6 +315,57 @@ def curl_double_quotes(html):
 # ENTRY EXTRACTION
 # ══════════════════════════════════════════════════════════════════════════
 
+def extract_greeting(block):
+    """Pull out a holiday greeting: one ALL-CAPS <small> sentence, ahead of
+    every other link in the entry, with two or more links woven into it:
+      <small><span bold red>MERRY CHRISTMAS TO ALL FROM THE <a>ZAMBRANO
+      FAMILY!</a>&nbsp; <a>BLESSINGS FOR A JOYOUS NEW YEAR!</a></span></small>
+    The label/headline logic would read it as a source label plus one
+    headline and lose the other link. Returns ([(text, href or ""), ...] or
+    None, block without the greeting)."""
+    first_a = re.search(r'<a[\s>]', block, re.IGNORECASE)
+    if not first_a:
+        return None, block
+    for m in re.finditer(r'<small[^>]*>.*?</small>', block, re.IGNORECASE | re.DOTALL):
+        if m.start() > first_a.start():
+            break
+        if m.end() < first_a.start():
+            continue
+        small = BeautifulSoup(m.group(0), "html.parser")
+        text = clean_inline(small)
+        if (len(small.find_all("a", href=True)) < 2 or text != text.upper()
+                or ":" in text or len(text) > 250
+                or clean_inline(small.find("a")) == text[:len(clean_inline(small.find("a")))]):
+            break
+        parts = []
+        for s in small.find_all(string=True):
+            s_text = " ".join(str(s).split())
+            if s_text:
+                a = s.find_parent("a", href=True)
+                parts.append((s_text, a["href"].strip() if a else ""))
+        return parts, block[:m.start()] + block[m.end():]
+    return None, block
+
+
+def extract_videos(block):
+    """Pull every <video> (with its "cannot play this video" fallback text)
+    out of the block. Returns ([(position, src), ...], block without them);
+    positions are offsets into the returned block, so each video can be put
+    back at its place among the news items."""
+    videos, kept, last, removed = [], [], 0, 0
+    for m in re.finditer(r'<video\b.*?</video>', block, re.IGNORECASE | re.DOTALL):
+        src = next((el["src"].strip() for el in
+                    BeautifulSoup(m.group(0), "html.parser").find_all(["video", "source"], src=True)
+                    if el["src"].strip()), "")
+        if not src:
+            continue
+        videos.append((m.start() - removed, src))
+        kept.append(block[last:m.start()])
+        last = m.end()
+        removed += m.end() - m.start()
+    return videos, "".join(kept) + block[last:]
+
+
 def extract_entries(html):
     """Split raw HTML into dated entry blocks."""
     html = html.replace("\r\n", "\n").replace("\r", "\n")
@@ -402,11 +458,15 @@ def extract_entries(html):
         if bm and not re.search(r'<small', bm.group(1), re.IGNORECASE):
             plain = " ".join(re.sub(r"<[^>]+>", " ", bm.group(1)).split()).strip()
             if len(plain) >= 15:
-                announcement = plain
+                announcement = re.sub(r"\s+([,.;:!?])", r"\1", plain)
                 block = block.replace(bm.group(0), "", 1)
 
+        greeting, block = extract_greeting(block)
+        videos, block = extract_videos(block)   # last: records positions
+
         entries.append({"date": date_str, "subtitle": subtitle,
-                        "feast": feast, "announcement": announcement, "block": block})
+                        "feast": feast, "announcement": announcement, "block": block,
+                        "greeting": greeting, "videos": videos})
 
     return entries
 
@@ -4344,6 +4404,51 @@ def h_announcement(text):
     )
 
 
+def h_greeting(parts):
+    """Bold crimson holiday greeting line, its links kept in the sentence."""
+    if not parts:
+        return ""
+    body = " ".join(
+        f'<a href="{esc_href(href)}" target="_blank" style="color:{C["link"]};">{text}</a>'
+        if href else text for text, href in parts)
+    return (
+        f'<p style="font-family:Verdana,Arial,sans-serif;font-size:13px;'
+        f'font-weight:bold;color:{C["crimson"]};margin:0 0 18px 0;'
+        f'line-height:1.5;">{body}</p>\n'
+    )
+
+
+def video_still_name(src):
+    """Still picture that stands in for a video: X.mp4 -> X_video.jpg"""
+    return re.sub(r'\.[^./]+$', '', src) + "_video.jpg"
+
+
+def h_video(src):
+    """A video as a clickable still picture plus a text link. Email programs
+    strip <video>, and the daily page is what gets emailed, so no player is
+    written. Addresses are absolute so they work from inside an email. The
+    picture is left out when its file isn't next to this script."""
+    url   = esc_href(urljoin(SITE_URL, src))
+    still = video_still_name(src)
+    title = unquote(re.sub(r'\.[^.]+$', '', src.rsplit("/", 1)[-1])).replace("_", " ")
+    label = f"Watch the {title} video"
+    img = ""
+    if "://" not in src and Path(unquote(still)).exists():
+        img = (f'<a href="{url}" target="_blank" style="text-decoration:none;">'
+               f'<img src="{esc_href(urljoin(SITE_URL, still))}" alt="{label}" width="320"'
+               f' style="display:block;margin:0 auto 10px;border:0;width:320px;'
+               f'max-width:100%;height:auto;"></a>')
+    return (
+        f'<table border="0" cellpadding="0" cellspacing="0" width="100%"'
+        f' style="margin-bottom:18px;padding-bottom:18px;'
+        f'border-bottom:1px dashed {C["rule"]};"><tr><td align="center">{img}'
+        f'<div style="font-family:Verdana,Arial,sans-serif;font-size:15px;'
+        f'font-weight:bold;line-height:1.4;"><a href="{url}" target="_blank" '
+        f'style="color:{C["link"]};text-decoration:none;">&#9654; {label}</a></div>'
+        f'</td></tr></table>\n'
+    )
+
+
 def h_scripture(ref, text):
     """Gold left-border scripture blockquote."""
     label = f"({ref})&nbsp; " if ref else ""
@@ -5014,6 +5119,9 @@ def build_entry_html(entry, include_header=True):
     if scripture:
         out += h_scripture(ref, scripture)
 
+    # Holiday greeting line with links inside it
+    out += h_greeting(entry.get("greeting"))
+
     # Pope/Saint pull-quote (parchment background blockquote)
     pq_text, pq_attr = get_pull_quote(block)
     if pq_text:
@@ -5135,6 +5243,8 @@ color:{C['ink_mid']};margin:0;line-height:1.6;">{sr_text}</p>
         _pending.append((_src_pos(sr_url), sr_html))
     if uq_text:
         _pending.append((uq_pos if uq_pos != -1 else 10 ** 9, uq_html))
+    for _v_pos, _v_src in entry.get("videos") or []:
+        _pending.append((_v_pos, h_video(_v_src)))
     _pending.sort(key=lambda p: p[0])
     _pending_idx = 0
 
@@ -5831,6 +5941,21 @@ def fidelity_check(entry, out_html):
         seen.add((href, text)); total += 1
         if href not in out_norm or text not in out_norm:
             missing_links.append((text[:60], href))
+    # The greeting and videos were taken out of the block by
+    # extract_entries(), so check them separately.
+    for text, href in entry.get("greeting") or []:
+        if href:
+            total += 1
+            if href not in out_norm:
+                missing_links.append((text[:60], href))
+    for _, src in entry.get("videos") or []:
+        total += 1
+        if urljoin(SITE_URL, src) not in out_norm:
+            missing_links.append(("video", src))
+        still = video_still_name(src)
+        if "://" not in src and not Path(unquote(still)).exists():
+            print(f"\n  \u26a0 No picture for the video {src}: put {still} in this "
+                  f"folder\n    (and on the website) to show a clickable picture.")
     def _vis(s):
         return " ".join(s.replace("\xa0", " ").split())
     out_soup = BeautifulSoup(out_html, "html.parser")
