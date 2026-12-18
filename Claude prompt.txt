@@ -1,3 +1,35 @@
-Compare news.html and news4.html section by section. List every discrepancy you find — anything missing, duplicated, malformed, or incorrectly formatted in the conversion. Do not modify any files yet, just report what you find.
 
-Now fix tribulation_times_convert.py so it resolves the discrepancies you just listed, so future conversions from news.html to news4.html don't have these problems.  Also revise news2.html and news4.html to include the corrections.
+PROMPT 1 - After pasting into news.html, BEFORE running the converter
+
+Check news.html for errors: typos, wrong dates, broken or empty links, missing punctuation, and anything KompoZer damaged. For the Christmas issue, also confirm that the Nativity <video> tag, the Zambrano Family photo link and the "Mid January 2027" notice are there. List what you find, but do not change any files yet.
+
+(If errors are found, reply "fix them" before running the converter. Once an issue is in the news2.html archive, the converter won't update it.)
+
+
+PROMPT 2 - AFTER running the converter
+
+I ran the converter. Compare news.html and news4.html section by section, even if news.html has small errors. List anything missing, duplicated, malformed or wrongly formatted, and leave out differences that are intentional. For the Christmas issue, check that the video picture and its link work. Do not change any files yet.
+
+
+PROMPT 3 - ONLY if Prompt 2 finds problems
+
+Fix tribulation_times_convert.py so these problems don't happen again. Test it on past issues to make sure nothing else changes. Then correct this issue in news4.html and news2.html, and save everything to GitHub.
+
+
+PRUNE MONTH - DECEMBER 2026
+
+Do this after the last December issue and BEFORE the first January issue is converted.
+
+1. Copy news2.html from the main folder into Prune Month/.
+2. Run prune_month.bat and enter 2026-12 as the month. The prune removes EVERY daily entry in the archive, not just December's. If the first January issue has already been converted, it gets deleted too.
+3. Copy the pruned news2.html from Prune Month/ back to the main folder. This is the step that got missed in October.
+4. Then run the converter for the first January issue as usual. It adds the new issue to the freshly pruned archive.
+
+Files necessary in Prune Month/ to run prune_month.py
+
+news2.html BUT IN THE MODERN FORMAT (fresh copy from the main folder)
+Last month's archive: dec26.html (the prune links to it)
+Ladder copy month: jan09.html (already in the folder; try it first if the prune asks for a Ladder file)
+template.html (already in the folder)
+
+For later months, change the month, the archive file and the Ladder file to match.
