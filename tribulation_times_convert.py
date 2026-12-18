@@ -4423,6 +4423,13 @@ def video_still_name(src):
     return re.sub(r'\.[^./]+$', '', src) + "_video.jpg"
 
 
+def video_still_file(src):
+    """Local copy of that picture, next to this script. Looked up by name
+    alone, so a video given by full address (https://www.tribtimes.com/
+    X.mp4) finds X_video.jpg too."""
+    return Path(unquote(video_still_name(src).rsplit("/", 1)[-1]))
+
+
 def h_video(src):
     """A video as a clickable still picture plus a text link. Email programs
     strip <video>, and the daily page is what gets emailed, so no player is
@@ -4433,7 +4440,7 @@ def h_video(src):
     title = unquote(re.sub(r'\.[^.]+$', '', src.rsplit("/", 1)[-1])).replace("_", " ")
     label = f"Watch the {title} video"
     img = ""
-    if "://" not in src and Path(unquote(still)).exists():
+    if video_still_file(src).exists():
         img = (f'<a href="{url}" target="_blank" style="text-decoration:none;">'
                f'<img src="{esc_href(urljoin(SITE_URL, still))}" alt="{label}" width="320"'
                f' style="display:block;margin:0 auto 10px;border:0;width:320px;'
@@ -5952,8 +5959,8 @@ def fidelity_check(entry, out_html):
         total += 1
         if urljoin(SITE_URL, src) not in out_norm:
             missing_links.append(("video", src))
-        still = video_still_name(src)
-        if "://" not in src and not Path(unquote(still)).exists():
+        still = video_still_file(src)
+        if not still.exists():
             print(f"\n  \u26a0 No picture for the video {src}: put {still} in this "
                   f"folder\n    (and on the website) to show a clickable picture.")
     def _vis(s):
