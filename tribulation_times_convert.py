@@ -93,6 +93,12 @@ CANONICAL_URL    = "https://www.catholicprophecy.info/news.html"
 # write full addresses, which a link or image needs to work inside an email.
 SITE_URL         = "https://www.tribtimes.com/"
 
+# Where the still pictures of videos are loaded from. Not SITE_URL:
+# tribtimes.com refuses (403) to show its images on any other website, so the
+# picture came up broken on catholicprophecy.info. Videos are not blocked.
+# Upload every X_video.jpg to this site.
+STILLS_URL       = "https://www.catholicprophecy.info/"
+
 # Videos (file names) that play inside the web page when their picture is
 # clicked. Any other video opens in a new tab.
 PLAY_IN_PAGE_VIDEOS = {"Nativity.mp4"}
@@ -4450,7 +4456,7 @@ def h_video(src):
     written. Addresses are absolute so they work from inside an email. The
     picture is left out when its file isn't next to this script."""
     url   = esc_href(urljoin(SITE_URL, src))
-    still = video_still_name(src)
+    still = urljoin(STILLS_URL, video_still_name(src).rsplit("/", 1)[-1])
     title = unquote(re.sub(r'\.[^.]+$', '', src.rsplit("/", 1)[-1])).replace("_", " ")
     label = f"Watch the {title} video"
     play = (f' onclick="{_PLAY_IN_PAGE_JS}"'
@@ -4458,7 +4464,7 @@ def h_video(src):
     img = ""
     if video_still_file(src).exists():
         img = (f'<a href="{url}" target="_blank"{play} style="text-decoration:none;">'
-               f'<img src="{esc_href(urljoin(SITE_URL, still))}" alt="{label}" width="320"'
+               f'<img src="{esc_href(still)}" alt="{label}" width="320"'
                f' style="display:block;margin:0 auto 10px;border:0;width:320px;'
                f'max-width:100%;height:auto;"></a>')
     return (
